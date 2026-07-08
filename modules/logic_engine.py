@@ -100,10 +100,33 @@ class LogicEngine:
         if composite_confidence > self.confidence_threshold:
             action = "BUY / LONG" if total_bullish > total_bearish else "SELL / SHORT"
             basis = tech_eval['signals'] + [f"Latest News: {sentiment['classification']} ({sentiment['headline']})"]
+            
+            entry_price = latest['close']
+            atr = latest.get('ATRr_14', 50.0) # Default if ATR fails
+
+            # Professional 1:2 Risk-Reward Setup based on current Market Volatility (ATR)
+            if "BUY" in action:
+                stoploss = entry_price - (1.5 * atr)
+                target = entry_price + (3.0 * atr)
+                equity_suggestion = f"BUY Equity / Futures"
+            else:
+                stoploss = entry_price + (1.5 * atr)
+                target = entry_price - (3.0 * atr)
+                equity_suggestion = f"SHORT Equity / Futures"
+
+            # Calculate Hold Date (Maximum Swing limit based on 5m ATR: Next Day)
+            from datetime import datetime, timedelta
+            hold_date = (datetime.now() + timedelta(days=1)).strftime('%d-%b-%Y')
+            
             return {
-                "symbol": symbol,
+                "symbol": symbol.replace('.NS', ''),
                 "action": action,
                 "confidence": composite_confidence,
-                "basis": basis
+                "basis": basis,
+                "entry": entry_price,
+                "target": target,
+                "stoploss": stoploss,
+                "options_suggestion": equity_suggestion,
+                "duration": f"Hold until {hold_date} EOD"
             }
         return None
