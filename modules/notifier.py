@@ -27,8 +27,24 @@ class TelegramNotifier:
                 json.dump([], f)
 
     def get_subscribers(self):
-        with open(self.subscribers_file, 'r') as f:
-            return json.load(f)
+        try:
+            with open(self.subscribers_file, 'r') as f:
+                subs = json.load(f)
+        except Exception:
+            subs = []
+            
+        # Add the persistent Admin ID if set in the environment (protects against Render restarts)
+        admin_id = os.getenv('ADMIN_CHAT_ID')
+        if admin_id:
+            try:
+                # Handle string conversion securely
+                admin_id = int(admin_id)
+                if admin_id not in subs:
+                    subs.append(admin_id)
+            except ValueError:
+                pass
+                
+        return subs
 
     def add_subscriber(self, chat_id):
         subs = self.get_subscribers()
@@ -68,9 +84,39 @@ class TelegramNotifier:
                 return False
         return True
 
+    async def broadcast_trade_update(self, symbol: str, status_msg: str):
+        """
+        Sends an update when a tracked trade is completed (Target or SL hit).
+        """
+        msg = f"🔔 **TRADE COMPLETED:** {symbol}\n{status_msg}\n\n*System is now looking for a new setup...*"
+        logger.info(f"Trade Update:\n{msg}")
+        
+        if self.bot:
+            subscribers = self.get_subscribers()
+            for user_id in subscribers:
+                try:
+                    await self.bot.send_message(chat_id=user_id, text=msg, parse_mode='Markdown')
+                except Exception:
+                    pass
+
+    async def broadcast_tsl_update(self, symbol: str, new_stop: float):
+        """
+        Pings exactly when the stoploss has dynamically trailed to entry (Break-even).
+        """
+        msg = f"🛡️ **TSL ACTIVATED:** {symbol}\nStoploss has been trailed to Break-Even at {new_stop:.2f}.\n*This trade is now risk-free!*"
+        logger.info(f"TSL Update:\n{msg}")
+        
+        if self.bot:
+            subscribers = self.get_subscribers()
+            for user_id in subscribers:
+                try:
+                    await self.bot.send_message(chat_id=user_id, text=msg, parse_mode='Markdown')
+                except Exception:
+                    pass
+
     async def broadcast_signal(self, signal: dict):
         """
-        Broadcasts the signal to ALL subscribed Telegram users.
+        Broadcasts the New Signal to ALL subscribed Telegram users.
         """
         symbol = signal['symbol']
         
@@ -79,16 +125,26 @@ class TelegramNotifier:
             return
 
         basis_str = "\n- ".join(signal['basis'])
-        timestamp = (datetime.now() + timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:%S")
         
+        # Format the F&O Recommendation separately
+        opt_recc = ""
+        if signal.get('options_suggestion'):
+            opt_recc = f"💡 **F&O PLAY:** Buy {signal['options_suggestion']}\n─────────────────\n"
+
         msg = (
-            f"🚨 **TRADING SIGNAL (ADVISORY ONLY)** 🚨\n\n"
-            f"**Symbol:** {symbol}\n"
-            f"**Action:** {signal['action']}\n"
-            f"**Confidence:** {signal['confidence']:.2f}%\n\n"
-            f"**Basis for Signal:**\n- {basis_str}\n\n"
-            f"**Target Move Time:** {timestamp} (Estimated)\n"
-            f"\n*Note: This bot does not execute trades. Trade at your own risk.*"
+            f"🚨 **NEW ALGO SIGNAL GENERATED** 🚨\n\n"
+            f"{opt_recc}"
+            f"📈 **Spot Symbol:** {symbol}\n"
+            f"⚡ **Action:** {signal['action']}\n"
+            f"💎 **Confidence:** {signal['confidence']:.1f}%\n"
+            f"─────────────────\n"
+            f"🎯 **Spot Entry:** {signal['entry']:.2f}\n"
+            f"🚀 **Given Target:** {signal['target']:.2f}\n"
+            f"🛑 **Stoploss:** {signal['stoploss']:.2f}\n"
+            f"⏳ **Est. Holding Time:** {signal['duration']}\n"
+            f"─────────────────\n"
+            f"**Reason behind Trade:**\n- {basis_str}\n\n"
+            f"*System is now tracking this trade automatically.*"
         )
         
         logger.info(f"Broadcasting Signal to all subscribers:\n{msg}")
@@ -105,7 +161,7 @@ class TelegramNotifier:
                 except Exception as e:
                     logger.error(f"Failed to send message to {user_id}: {e}")
         else:
-            logger.warning("Telegram Bot Token holds 'your_telegram_bot_token_here'. Valid token required.")
+            logger.warning("Telegram Bot Token is required.")
 
         # Update cooldown
         self.cooldowns[symbol] = datetime.now() + timedelta(minutes=self.cooldown_minutes)

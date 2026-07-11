@@ -8,3 +8,6 @@ aiohttp
 beautifulsoup4
 python-dotenv
 yfinance
+
+pytz
+

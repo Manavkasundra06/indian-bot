@@ -8,6 +8,8 @@ from modules.sentiment_engine import SentimentEngine
 from modules.logic_engine import LogicEngine
 from modules.notifier import TelegramNotifier
 from aiohttp import web
+import pytz
+from datetime import datetime
 
 # Dummy server to keep the bot alive on free cloud platforms (Render/Koyeb)
 async def health_check(request):
@@ -27,32 +29,114 @@ load_dotenv()
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s')
 
 # Configuration
-# Yahoo Finance uses '^NSEI' for Nifty50, '^NSEBANK' for BankNifty.
-# Indian stocks require the '.NS' suffix (National Stock Exchange).
-SYMBOLS_TO_TRACK = ['^NSEI', '^NSEBANK', 'RELIANCE.NS', 'HDFCBANK.NS']
+# Tracking the Major Indices (F&O) and the Entire NIFTY 100 Basket
+SYMBOLS_TO_TRACK = [
+    # Top Indices
+    '^NSEI', '^NSEBANK', '^BSESN',
+    # NIFTY 50
+    'ADANIENT.NS', 'ADANIPORTS.NS', 'APOLLOHOSP.NS', 'ASIANPAINT.NS', 'AXISBANK.NS',
+    'BAJAJ-AUTO.NS', 'BAJFINANCE.NS', 'BAJAJFINSV.NS', 'BPCL.NS', 'BHARTIARTL.NS',
+    'BRITANNIA.NS', 'CIPLA.NS', 'COALINDIA.NS', 'DIVISLAB.NS', 'DRREDDY.NS',
+    'EICHERMOT.NS', 'GRASIM.NS', 'HCLTECH.NS', 'HDFCBANK.NS', 'HDFCLIFE.NS',
+    'HEROMOTOCO.NS', 'HINDALCO.NS', 'HINDUNILVR.NS', 'ICICIBANK.NS', 'ITC.NS',
+    'INDUSINDBK.NS', 'INFY.NS', 'JSWSTEEL.NS', 'KOTAKBANK.NS', 'LTIM.NS',
+    'LT.NS', 'M&M.NS', 'MARUTI.NS', 'NTPC.NS', 'NESTLEIND.NS',
+    'ONGC.NS', 'POWERGRID.NS', 'RELIANCE.NS', 'SBILIFE.NS', 'SBIN.NS',
+    'SUNPHARMA.NS', 'TCS.NS', 'TATACONSUM.NS', 'TATAMOTORS.NS', 'TATASTEEL.NS',
+    'TECHM.NS', 'TITAN.NS', 'UPL.NS', 'ULTRACEMCO.NS', 'WIPRO.NS',
+    # NIFTY NEXT 50 (Midcap Favorites)
+    'ABB.NS', 'ADANIENSOL.NS', 'ADANIGREEN.NS', 'AWL.NS', 'ATGL.NS',
+    'AMBUJACEM.NS', 'DMART.NS', 'BAJAJHLDNG.NS', 'BANKBARODA.NS', 'BEL.NS',
+    'BOSCHLTD.NS', 'CANBK.NS', 'CHOLAFIN.NS', 'COLPAL.NS', 'DLF.NS',
+    'DABUR.NS', 'GAIL.NS', 'GODREJCP.NS', 'HAVELLS.NS', 'HAL.NS',
+    'HINDZINC.NS', 'ICICIGI.NS', 'ICICIPRULI.NS', 'IOC.NS', 'IRCTC.NS',
+    'IRFC.NS', 'INDIGO.NS', 'JIOFIN.NS', 'JINDALSTEL.NS', 'KALYANKJIL.NS',
+    'LICI.NS', 'MARICO.NS', 'MUTHOOTFIN.NS', 'NAUKRI.NS', 'PIIND.NS',
+    'PIDILITIND.NS', 'POLYCAB.NS', 'PFC.NS', 'RECLTD.NS', 'SRF.NS',
+    'MOTHERSON.NS', 'SHREECEM.NS', 'SIEMENS.NS', 'TORNTPHARM.NS', 'TRENT.NS',
+    'TVSMOTOR.NS', 'UNITEDSPR.NS', 'VBL.NS', 'VEDL.NS', 'ZOMATO.NS'
+]
+
+# Active Trades Tracker
+ACTIVE_TRADES = {} # Tracks {symbol: signal_dict}
 
 async def evaluate_market_loop(pipeline, sentiment, logic, notifier):
     """
-    Main loop that periodically evaluates the latest market data and sentiment.
+    Main loop that evaluates data, generates signals, and tracks open trades.
     """
     await asyncio.sleep(6) # Wait for initial data buffer to fill
+    ist = pytz.timezone('Asia/Kolkata')
     
     while True:
         try:
+            # 1. Strict Market Hours Tracker
+            now_ist = datetime.now(ist)
+            day = now_ist.weekday()
+            current_time = now_ist.time()
+            market_open = datetime.strptime("09:15", "%H:%M").time()
+            market_close = datetime.strptime("15:30", "%H:%M").time()
+            
+            # Skip evaluations on Weekends and outside of NSE Market Hours!
+            if day >= 5 or current_time < market_open or current_time > market_close:
+                await asyncio.sleep(60)
+                continue
+
             for symbol in SYMBOLS_TO_TRACK:
-                df = pipeline.get_latest_data(symbol)
+                mtfa_data = pipeline.get_latest_data(symbol)
                 
-                # We need enough data to evaluate indicators (e.g., 14 for RSI)
-                if len(df) < 14:
+                # Check for 5m safety limit since the strategies pivot on 5m entries
+                if '5m' not in mtfa_data or len(mtfa_data['5m']) < 35:
                     continue
+                    
+                latest_price = mtfa_data['5m'].iloc[-1]['close']
                 
-                # Fetch sentiment asynchronously
+                # 2. State Management & Trailing Stop Loss (TSL)
+                if symbol in ACTIVE_TRADES:
+                    trade = ACTIVE_TRADES[symbol]
+                    completed = False
+                    pnl_msg = ""
+                    atr = trade.get('atr', 10.0)
+                    
+                    if "BUY" in trade['action']:
+                        # TSL Logic: IF 1R in profit, trail Stoploss perfectly to Break-Even Entry
+                        if latest_price >= trade['entry'] + atr and trade['stoploss'] < trade['entry']:
+                            trade['stoploss'] = trade['entry']
+                            await notifier.broadcast_tsl_update(symbol, trade['entry'])
+                            
+                        # Standard Exits
+                        if latest_price >= trade['target']:
+                            completed, pnl_msg = True, f"✅ TARGET HIT at {latest_price:.2f}"
+                        elif latest_price <= trade['stoploss']:
+                            completed, pnl_msg = True, f"❌ STOPLOSS HIT at {latest_price:.2f}"
+                    else: # SELL
+                        # TSL Logic for Shorts
+                        if latest_price <= trade['entry'] - atr and trade['stoploss'] > trade['entry']:
+                            trade['stoploss'] = trade['entry']
+                            await notifier.broadcast_tsl_update(symbol, trade['entry'])
+                            
+                        # Standard Exits
+                        if latest_price <= trade['target']:
+                            completed, pnl_msg = True, f"✅ TARGET HIT at {latest_price:.2f}"
+                        elif latest_price >= trade['stoploss']:
+                            completed, pnl_msg = True, f"❌ STOPLOSS HIT at {latest_price:.2f}"
+                            
+                    if completed:
+                        await notifier.broadcast_trade_update(symbol, pnl_msg)
+                        del ACTIVE_TRADES[symbol]
+                        # Don't look for new signal for this symbol until next loop
+                    
+                    continue # Skip signal generation since it's actively tracked
+
+                # 3. Anti-Spam: Max 3 Open Trades concurrently
+                if len(ACTIVE_TRADES) >= 3:
+                    continue
+
+                # 4. Look for New Setup
                 sent = await sentiment.analyze_symbol(symbol)
-                
-                # Generate signal
-                signal = logic.generate_signal(symbol, df, sent)
+                signal = logic.generate_signal(symbol, mtfa_data, sent)
                 
                 if signal:
+                    ACTIVE_TRADES[symbol] = signal
                     await notifier.broadcast_signal(signal)
             
         except Exception as e:
