@@ -30,7 +30,6 @@ class DataPipeline:
                         df = data[symbol].copy()
                     
                     df = df.dropna()
-                    df.reset_index(inplace=True)
                     df.columns = [col.lower() for col in df.columns]
                     
                     if not df.empty:
