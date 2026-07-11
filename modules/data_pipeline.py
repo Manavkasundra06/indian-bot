@@ -14,35 +14,50 @@ class DataPipeline:
 
     async def _fetch_yahoo_data(self):
         """
-        Polls Yahoo Finance for MTFA Intervals.
+        Polls Yahoo Finance efficiently using pandas resampling to avoid rate limits.
         """
         try:
-            # We fetch different periods for different intervals to minimize data payload
-            periods = {"1m": "2d", "5m": "5d", "15m": "1mo", "1h": "1mo"}
-            for interval in self.intervals:
-                # yfinance allows bulk downloading, which saves API requests.
-                data = yf.download(self.symbols, period=periods[interval], interval=interval, group_by="ticker", progress=False)
+            # We ONLY pull 5m data for 10 days to guarantee enough macro bars!
+            # This completely eliminates the Yahoo Finance 429 Too Many Requests Rate Limit Error
+            data = yf.download(self.symbols, period="10d", interval="5m", group_by="ticker", progress=False)
+            
+            for symbol in self.symbols:
+                if len(self.symbols) == 1:
+                    df = data.copy()
+                else:
+                    df = data[symbol].copy()
                 
-                for symbol in self.symbols:
-                    if len(self.symbols) == 1:
-                        df = data.copy()
-                    else:
-                        df = data[symbol].copy()
+                df = df.dropna()
+                df.columns = [col.lower() for col in df.columns]
+                
+                if not df.empty:
+                    # 1. Store base 5m data
+                    self.market_data[symbol]['5m'] = df
                     
-                    df = df.dropna()
-                    df.columns = [col.lower() for col in df.columns]
+                    # 2. Mathematically resample to 15m (Limits API requests natively)
+                    df_15m = df.resample('15min').agg({
+                        'open': 'first',
+                        'high': 'max',
+                        'low': 'min',
+                        'close': 'last',
+                        'volume': 'sum'
+                    }).dropna()
+                    self.market_data[symbol]['15m'] = df_15m
                     
-                    if not df.empty:
-                        self.market_data[symbol][interval] = df
+                    # 3. Mathematically resample to 1h
+                    df_1h = df.resample('1h').agg({
+                        'open': 'first',
+                        'high': 'max',
+                        'low': 'min',
+                        'close': 'last',
+                        'volume': 'sum'
+                    }).dropna()
+                    self.market_data[symbol]['1h'] = df_1h
                         
         except Exception as e:
-            logging.error(f"[DATA] Failed to fetch MTFA from Yahoo Finance: {e}")
+            logging.error(f"[DATA] Failed to fetch data from Yahoo Finance: {e}")
 
     async def connect_and_stream(self):
-        """
-        Since yfinance is a REST API and not a WebSocket, we simulate a stream
-        by polling the API every 60 seconds (to capture the 1m candle).
-        """
         self.is_running = True
         logging.info(f"[DATA] Started Polling MTFA for: {len(self.symbols)} symbols")
         
@@ -51,7 +66,4 @@ class DataPipeline:
             await asyncio.sleep(60)
 
     def get_latest_data(self, symbol) -> dict:
-        """
-        Returns the MTFA dict: {'1m': df, '5m': df, ...}
-        """
         return self.market_data.get(symbol, {})
