@@ -3,7 +3,7 @@ import pandas_ta as ta
 
 class LogicEngine:
     def __init__(self):
-        self.confidence_threshold = 95.0 # Increased threshold dramatically due to addition of MTFA points!
+        self.confidence_threshold = 80.0 # Lowered to 80 to allow highly-probable institutional setups to trigger natively.
 
     def evaluate_technicals(self, symbol: str, mtfa_data: dict) -> dict:
         """
@@ -67,12 +67,6 @@ class LogicEngine:
         df_5m.ta.atr(length=14, append=True)
         df_5m['VOL_SMA_20'] = df_5m['volume'].rolling(window=20).mean()
         
-        # Calculate Candlestick Patterns (Using "all" safely inside a try-catch to avoid library version mismatches)
-        try:
-            df_5m.ta.cdl_pattern(name="all", append=True)
-        except Exception:
-            pass # Fails gracefully without crashing the bot if pandas_ta version lacks this module
-        
         latest = df_5m.iloc[-1]
         previous = df_5m.iloc[-2]
         current_price = latest['close']
@@ -133,29 +127,38 @@ class LogicEngine:
                 signals.append(f"RSI Bearish Momentum ({rsi:.1f})")
 
         # -------------------------------------------------------------
-        # 7. Candlestick Pattern Extraction
+        # 7. Native Candlestick Pattern Extraction (No TA-Lib needed)
         # -------------------------------------------------------------
-        cdl_cols = [c for c in df_5m.columns if c.startswith('CDL_')]
-        if cdl_cols:
-            latest_cdl = latest[cdl_cols]
-            bullish_patterns = []
-            bearish_patterns = []
-            for col in cdl_cols:
-                val = latest_cdl[col]
-                # pandas_ta returns > 0 for bullish patterns, < 0 for bearish.
-                # E.g., Engulfing +100 = Bullish Engulfing, -100 = Bearish Engulfing
-                clean_name = col.replace('CDL_', '').split('_')[0] 
-                if val > 0: 
-                    bullish_patterns.append(clean_name)
-                elif val < 0:
-                    bearish_patterns.append(clean_name)
+        bullish_patterns = []
+        bearish_patterns = []
+        
+        c_open, c_high, c_low, c_close = latest['open'], latest['high'], latest['low'], latest['close']
+        p_open, p_high, p_low, p_close = previous['open'], previous['high'], previous['low'], previous['close']
+
+        # Engulfing Analysis
+        if p_close < p_open and c_close > c_open and c_close >= p_open and c_open <= p_close:
+            bullish_patterns.append("Engulfing")
+        elif p_close > p_open and c_close < c_open and c_close <= p_open and c_open >= p_close:
+            bearish_patterns.append("Engulfing")
             
-            if bullish_patterns:
-                bullish_points += 15
-                signals.append(f"Bullish Candlestick(s): {', '.join(bullish_patterns)}")
-            if bearish_patterns:
-                bearish_points += 15
-                signals.append(f"Bearish Candlestick(s): {', '.join(bearish_patterns)}")
+        # Hammer / Shooting Star Analysis
+        body = abs(c_close - c_open)
+        lower_wick = c_open - c_low if c_close > c_open else c_close - c_low
+        upper_wick = c_high - c_close if c_close > c_open else c_high - c_open
+        
+        # Prevent division by zero if body is 0 (Doji)
+        if body > 0:
+            if lower_wick > (2 * body) and upper_wick < (0.5 * body):
+                bullish_patterns.append("Hammer")
+            elif upper_wick > (2 * body) and lower_wick < (0.5 * body):
+                bearish_patterns.append("ShootingStar")
+            
+        if bullish_patterns:
+            bullish_points += 15
+            signals.append(f"Bullish Candlestick(s): {', '.join(bullish_patterns)}")
+        if bearish_patterns:
+            bearish_points += 15
+            signals.append(f"Bearish Candlestick(s): {', '.join(bearish_patterns)}")
 
         return {
             "bullish_points": bullish_points,
