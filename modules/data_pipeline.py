@@ -17,9 +17,9 @@ class DataPipeline:
         Polls Yahoo Finance efficiently using pandas resampling to avoid rate limits.
         """
         try:
-            # We ONLY pull 5m data for 10 days to guarantee enough macro bars!
-            # This completely eliminates the Yahoo Finance 429 Too Many Requests Rate Limit Error
-            data = yf.download(self.symbols, period="10d", interval="5m", group_by="ticker", progress=False)
+            # We ONLY pull 5m data for exactly 5 days to guarantee enough macro bars for EMA21 (3.5 days).
+            # This fundamentally halves the RAM payload compared to 10 days.
+            data = yf.download(self.symbols, period="5d", interval="5m", group_by="ticker", progress=False)
             
             for symbol in self.symbols:
                 if len(self.symbols) == 1:
@@ -53,6 +53,11 @@ class DataPipeline:
                         'volume': 'sum'
                     }).dropna()
                     self.market_data[symbol]['1h'] = df_1h
+                    
+            # Memory Cleanup Command for 512MB Cloud Tiers
+            del data
+            import gc
+            gc.collect()
                         
         except Exception as e:
             logging.error(f"[DATA] Failed to fetch data from Yahoo Finance: {e}")
