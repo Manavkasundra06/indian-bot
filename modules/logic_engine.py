@@ -15,7 +15,8 @@ class LogicEngine:
         df_1h = mtfa_data.get('1h')
         
         # Abort if data hasn't fully streamed yet
-        if df_5m is None or len(df_5m) < 35 or df_15m is None or len(df_15m) < 35 or df_1h is None or len(df_1h) < 35:
+        # EMA_21 only requires 21 candles to calculate mathematically. 5m needs 35 for MACD.
+        if df_5m is None or len(df_5m) < 35 or df_15m is None or len(df_15m) < 22 or df_1h is None or len(df_1h) < 22:
             return {"bullish_points": 0, "bearish_points": 0, "signals": []}
             
         is_index = symbol.startswith('^')

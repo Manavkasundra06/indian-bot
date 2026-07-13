@@ -17,9 +17,9 @@ class DataPipeline:
         Polls Yahoo Finance efficiently using pandas resampling to avoid rate limits.
         """
         try:
-            # We ONLY pull 5m data for exactly 5 days to guarantee enough macro bars for EMA21 (3.5 days).
-            # This fundamentally halves the RAM payload compared to 10 days.
-            data = yf.download(self.symbols, period="5d", interval="5m", group_by="ticker", progress=False)
+            # We ONLY pull 5m data for exactly 7 days to guarantee enough macro bars for EMA21 (4.9 trading days).
+            # This fundamentally halves the RAM payload compared to old versions while preserving math.
+            data = yf.download(self.symbols, period="7d", interval="5m", group_by="ticker", progress=False)
             
             for symbol in self.symbols:
                 if len(self.symbols) == 1:
