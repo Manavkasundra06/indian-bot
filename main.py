@@ -85,6 +85,8 @@ async def evaluate_market_loop(pipeline, sentiment, logic, notifier):
     await asyncio.sleep(6) # Wait for initial data buffer to fill
     ist = pytz.timezone('Asia/Kolkata')
     
+    eod_report_sent_today = False
+    
     while True:
         try:
             # 1. Strict Market Hours Tracker
@@ -99,9 +101,25 @@ async def evaluate_market_loop(pipeline, sentiment, logic, notifier):
             no_trade_end = datetime.strptime("14:30", "%H:%M").time()
             in_no_trade_zone = current_time < no_trade_start or current_time > no_trade_end
             
-            # Skip evaluations on Weekends and outside of NSE Market Hours!
-            if day >= 5 or current_time < market_open or current_time > market_close:
+            # Reset EOD tracker at the start of a new day
+            if current_time < market_open:
+                eod_report_sent_today = False
+            
+            # Skip evaluations on Weekends and outside of NSE Market Hours (unless it's EOD Report time)!
+            eod_time_start = datetime.strptime("16:00", "%H:%M").time()
+            eod_time_end = datetime.strptime("16:15", "%H:%M").time()
+            is_eod_window = eod_time_start <= current_time <= eod_time_end
+            
+            if day >= 5 or ((current_time < market_open or current_time > market_close) and not is_eod_window):
                 await asyncio.sleep(60)
+                continue
+                
+            # --- AUTOMATED EOD REPORT ---
+            if is_eod_window and not eod_report_sent_today:
+                logging.info("[EOD] Generating End of Day Market Report...")
+                eod_report = logic.generate_eod_report(pipeline.market_data)
+                await notifier.broadcast_eod_report(eod_report)
+                eod_report_sent_today = True
                 continue
 
             for symbol in SYMBOLS_TO_TRACK:

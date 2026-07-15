@@ -180,3 +180,36 @@ class TelegramNotifier:
 
         # Update cooldown
         self.cooldowns[symbol] = datetime.now() + timedelta(minutes=self.cooldown_minutes)
+
+    async def broadcast_eod_report(self, report: dict):
+        """
+        Sends the End of Day (EOD) Market Report to subscribers.
+        """
+        msg = "📊 **END OF DAY MARKET REPORT** 📊\n\n"
+        
+        if report.get("indices"):
+            msg += "🏛️ **INDEX LEVELS FOR TOMORROW:**\n"
+            for idx in report["indices"]:
+                msg += (
+                    f"**{idx['symbol']}** ({idx['bias']})\n"
+                    f"Close: {idx['close']:.2f}\n"
+                    f"📈 Res: {idx['resistance']:.2f} | 📉 Sup: {idx['support']:.2f}\n"
+                    f"➖➖➖➖➖➖➖➖➖➖➖➖➖➖\n"
+                )
+        
+        if report.get("watchlist"):
+            msg += "\n🔥 **TOP WATCHLIST FOR TOMORROW:**\n"
+            for stock in report["watchlist"]:
+                msg += f"• **{stock['symbol']}**: {stock['setup']} (Close: {stock['close']:.2f})\n"
+        else:
+            msg += "\n*No major stock setups detected for tomorrow.*"
+            
+        logger.info(f"Broadcasting EOD Report:\n{msg}")
+        
+        if self.bot:
+            subscribers = self.get_subscribers()
+            for user_id in subscribers:
+                try:
+                    await self.bot.send_message(chat_id=user_id, text=msg, parse_mode='Markdown')
+                except Exception:
+                    pass

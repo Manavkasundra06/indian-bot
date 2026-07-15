@@ -448,3 +448,72 @@ class LogicEngine:
                 return True, "Macro Trend Broken: Price exploded above 5m 200 EMA!"
                 
         return False, None
+
+    def generate_eod_report(self, market_data_dict: dict) -> dict:
+        """
+        Scans all daily charts to provide Support/Resistance for Indices
+        and finding the top watchlist stocks for the next day.
+        """
+        report = {
+            "indices": [],
+            "watchlist": []
+        }
+        
+        for symbol, mtfa_data in market_data_dict.items():
+            df_1d = mtfa_data.get('1d')
+            if df_1d is None or len(df_1d) < 22:
+                continue
+                
+            latest = df_1d.iloc[-1]
+            previous = df_1d.iloc[-2]
+            prev2 = df_1d.iloc[-3]
+            
+            is_index = symbol.startswith('^')
+            
+            # 1. Index S/R Mapping
+            if is_index:
+                recent_high = df_1d['high'].tail(5).max()
+                recent_low = df_1d['low'].tail(5).min()
+                
+                df_1d.ta.ema(length=21, append=True)
+                ema21 = latest.get('EMA_21', latest['close'])
+                bias = "Bullish" if latest['close'] > ema21 else "Bearish"
+                
+                report["indices"].append({
+                    "symbol": symbol.replace('^', ''),
+                    "close": latest['close'],
+                    "support": recent_low,
+                    "resistance": recent_high,
+                    "bias": bias
+                })
+            else:
+                # 2. Stock Watchlist Scanning
+                setup = None
+                
+                # A. Daily Inside Bar
+                if previous['high'] < prev2['high'] and previous['low'] > prev2['low']:
+                    if latest['high'] < previous['high'] and latest['low'] > previous['low']:
+                        setup = "Double Inside Bar (Massive Compression)"
+                    else:
+                        setup = "Daily Inside Bar"
+                
+                # B. Daily TTM Squeeze
+                df_1d.ta.bbands(length=20, std=2, append=True)
+                df_1d.ta.kc(length=20, scalar=1.5, append=True)
+                bb_upper = latest.get('BBU_20_2.0', 0)
+                kc_upper = latest.get('KCUe_20_1.5', 0)
+                bb_lower = latest.get('BBL_20_2.0', 0)
+                kc_lower = latest.get('KCle_20_1.5', 0)
+                
+                if bb_upper > 0 and kc_upper > 0 and bb_upper < kc_upper and bb_lower > kc_lower:
+                    if not setup: setup = "TTM Volatility Squeeze"
+                    else: setup += " + TTM Squeeze"
+                
+                if setup:
+                    report["watchlist"].append({
+                        "symbol": symbol.replace('.NS', ''),
+                        "setup": setup,
+                        "close": latest['close']
+                    })
+                    
+        return report
