@@ -120,6 +120,14 @@ async def evaluate_market_loop(pipeline, sentiment, logic, notifier):
                     pnl_msg = ""
                     atr = trade.get('atr', 10.0)
                     
+                    # --- EMERGENCY EXIT CHECK ---
+                    emergency_exit, emergency_reason = logic.evaluate_active_trade(trade, mtfa_data)
+                    if emergency_exit:
+                        await notifier.broadcast_emergency_exit(symbol, emergency_reason)
+                        del ACTIVE_TRADES[symbol]
+                        save_active_trades(ACTIVE_TRADES)
+                        continue
+                    
                     if "BUY" in trade['action']:
                         # Step-TSL Logic: Trail stoploss by 1x ATR as price moves up
                         potential_tsl = latest_price - atr

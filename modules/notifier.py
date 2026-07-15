@@ -99,6 +99,21 @@ class TelegramNotifier:
                 except Exception:
                     pass
 
+    async def broadcast_emergency_exit(self, symbol: str, reason: str):
+        """
+        Sends an alert when the logic engine detects a structural break against an open position.
+        """
+        msg = f"🚨 **EMERGENCY EXIT TRIGGERED:** {symbol}\n{reason}\n*Closing trade immediately to protect capital!*"
+        logger.info(f"Emergency Exit:\n{msg}")
+        
+        if self.bot:
+            subscribers = self.get_subscribers()
+            for user_id in subscribers:
+                try:
+                    await self.bot.send_message(chat_id=user_id, text=msg, parse_mode='Markdown')
+                except Exception:
+                    pass
+
     async def broadcast_tsl_update(self, symbol: str, new_stop: float):
         """
         Pings exactly when the stoploss has dynamically trailed to entry (Break-even).
@@ -132,17 +147,17 @@ class TelegramNotifier:
             opt_recc = f"💡 **F&O PLAY:** Buy {signal['options_suggestion']}\n─────────────────\n"
 
         msg = (
-            f"🚨 **NEW ALGO SIGNAL GENERATED** 🚨\n\n"
+            f"🚀 **NEW ALGO SIGNAL GENERATED** 🚀\n\n"
             f"{opt_recc}"
             f"📈 **Spot Symbol:** {symbol}\n"
             f"⚡ **Action:** {signal['action']}\n"
-            f"💎 **Confidence:** {signal['confidence']:.1f}%\n"
-            f"─────────────────\n"
-            f"🎯 **Spot Entry:** {signal['entry']:.2f}\n"
-            f"🚀 **Given Target:** {signal['target']:.2f}\n"
+            f"🎯 **Confidence:** {signal['confidence']:.1f}%\n"
+            f"➖➖➖➖➖➖➖➖➖➖➖➖➖➖\n"
+            f"🟢 **Entry Zone:** {signal['entry_zone']}\n"
+            f"🏁 **Given Target:** {signal['target']:.2f}\n"
             f"🛑 **Stoploss:** {signal['stoploss']:.2f}\n"
-            f"⏳ **Est. Holding Time:** {signal['duration']}\n"
-            f"─────────────────\n"
+            f"⏳ **Time Horizon:** {signal['duration']}\n"
+            f"➖➖➖➖➖➖➖➖➖➖➖➖➖➖\n"
             f"**Reason behind Trade:**\n- {basis_str}\n\n"
             f"*System is now tracking this trade automatically.*"
         )

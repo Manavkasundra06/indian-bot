@@ -377,8 +377,29 @@ class LogicEngine:
                     quantity = 1
                 strike_suggestion = f"BUY {quantity} Shares (1% Risk on ₹1L)"
 
-            # Calculate Hold Date (Maximum Swing limit based on 5m ATR: Next Day)
-            hold_date = (datetime.now(ist) + timedelta(days=1)).strftime('%d-%b-%Y')
+            # Calculate Entry Zone (0.2 ATR Buffer)
+            entry_lower = entry_price - (0.2 * atr)
+            entry_upper = entry_price + (0.2 * atr)
+            entry_zone = f"{min(entry_lower, entry_upper):.2f} - {max(entry_lower, entry_upper):.2f}"
+
+            # Calculate Hold Date and Time Horizon
+            if is_index:
+                duration = "Intraday Scalp (15 mins - 3 hours)"
+            else:
+                df_1d = mtfa_data.get('1d')
+                if df_1d is not None and len(df_1d) >= 22:
+                    df_1d.ta.ema(length=9, append=True)
+                    df_1d.ta.ema(length=21, append=True)
+                    ema9 = df_1d.iloc[-1].get('EMA_9', 0)
+                    ema21 = df_1d.iloc[-1].get('EMA_21', 0)
+                    if (action == "BUY / LONG" and ema9 > ema21) or (action == "SELL / SHORT" and ema9 < ema21):
+                        duration = "Macro Swing Trade (1 - 4 Weeks)"
+                        # Widen TP for long term swings
+                        target = entry_price + (6.0 * atr) if "BUY" in action else entry_price - (6.0 * atr)
+                    else:
+                        duration = "Short-term Swing Trade (1 - 4 Days)"
+                else:
+                    duration = "Short-term Swing Trade (1 - 4 Days)"
             
             return {
                 "symbol": stock_name,
@@ -386,10 +407,44 @@ class LogicEngine:
                 "confidence": composite_confidence,
                 "basis": basis,
                 "entry": entry_price,
+                "entry_zone": entry_zone,
                 "target": target,
                 "stoploss": stoploss,
                 "atr": atr, # Secretly passed to the main loop for Trailing Stoploss math
                 "options_suggestion": strike_suggestion,
-                "duration": f"Hold until {hold_date} EOD"
+                "duration": duration
             }
         return None
+
+    def evaluate_active_trade(self, trade: dict, mtfa_data: dict) -> tuple:
+        """
+        Actively monitors a live trade for structural breaks or massive momentum shifts against the position.
+        Returns (True, reason) if an Emergency Exit is required, else (False, None).
+        """
+        df_5m = mtfa_data.get('5m')
+        if df_5m is None or len(df_5m) < 3:
+            return False, None
+            
+        latest = df_5m.iloc[-1]
+        prev2 = df_5m.iloc[-3]
+        action = trade['action']
+        
+        df_5m.ta.ema(length=200, append=True)
+        ema200 = df_5m.iloc[-1].get('EMA_200', 0)
+        
+        if "BUY" in action:
+            # Emergency Exit 1: Massive Bearish FVG forms against us
+            if latest['high'] < prev2['low']:
+                return True, "Institutional Bearish Gap (FVG) formed against Long position!"
+            # Emergency Exit 2: Price breaks deeply below 200 EMA
+            if ema200 > 0 and latest['close'] < (ema200 * 0.998):
+                return True, "Macro Trend Broken: Price collapsed below 5m 200 EMA!"
+        else:
+            # Emergency Exit 1: Massive Bullish FVG forms against us
+            if latest['low'] > prev2['high']:
+                return True, "Institutional Bullish Gap (FVG) formed against Short position!"
+            # Emergency Exit 2: Price breaks deeply above 200 EMA
+            if ema200 > 0 and latest['close'] > (ema200 * 1.002):
+                return True, "Macro Trend Broken: Price exploded above 5m 200 EMA!"
+                
+        return False, None
