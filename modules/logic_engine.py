@@ -193,6 +193,86 @@ class LogicEngine:
             bearish_points += 15
             signals.append(f"Bearish Candlestick(s): {', '.join(bearish_patterns)}")
 
+        # -------------------------------------------------------------
+        # 8. Institutional Features: FVG, Squeeze, PDH/PDL, Scalping
+        # -------------------------------------------------------------
+        # A. Previous Day Liquidity Zones (PDH, PDL, PDC)
+        today_date = latest.name.date()
+        df_prev_days = df_5m[df_5m.index.date < today_date]
+        if not df_prev_days.empty:
+            prev_day_date = df_prev_days.index.date[-1]
+            pdh = df_prev_days[df_prev_days.index.date == prev_day_date]['high'].max()
+            pdl = df_prev_days[df_prev_days.index.date == prev_day_date]['low'].min()
+            pdc = df_prev_days.iloc[-1]['close']
+            
+            # Bounce off PDC
+            if abs(current_price - pdc) / pdc < 0.002:
+                if latest['close'] > latest['open']:
+                    bullish_points += 20
+                    signals.append("Bouncing off Previous Day Close (Support)")
+                else:
+                    bearish_points += 20
+                    signals.append("Rejecting Previous Day Close (Resistance)")
+                    
+        # B. Smart Money Concepts: Fair Value Gap (FVG)
+        prev2 = df_5m.iloc[-3]
+        if latest['low'] > prev2['high']:
+            bullish_points += 25
+            signals.append("Institutional Bullish Fair Value Gap (FVG) Created")
+        elif latest['high'] < prev2['low']:
+            bearish_points += 25
+            signals.append("Institutional Bearish Fair Value Gap (FVG) Created")
+            
+        # C. TTM Squeeze (Bollinger Bands vs Keltner Channels)
+        df_5m.ta.bbands(length=20, std=2, append=True)
+        df_5m.ta.kc(length=20, scalar=1.5, append=True)
+        
+        bb_upper = latest.get('BBU_20_2.0', 0)
+        bb_lower = latest.get('BBL_20_2.0', 0)
+        kc_upper = latest.get('KCUe_20_1.5', 0)
+        kc_lower = latest.get('KCle_20_1.5', 0)
+        
+        if bb_upper > 0 and kc_upper > 0:
+            if bb_upper < kc_upper and bb_lower > kc_lower:
+                signals.append("Volatility Compression (TTM Squeeze ON)")
+            else:
+                prev_bb_upper = previous.get('BBU_20_2.0', 0)
+                prev_kc_upper = previous.get('KCUe_20_1.5', 0)
+                if prev_bb_upper < prev_kc_upper:
+                    if latest['close'] > latest['open']:
+                        bullish_points += 35
+                        signals.append("TTM Squeeze Fired LONG!")
+                    else:
+                        bearish_points += 35
+                        signals.append("TTM Squeeze Fired SHORT!")
+                        
+        # D. Index F&O Scalping (ORB & Inside Bar)
+        if is_index:
+            # Inside Bar Breakout
+            if previous['high'] < prev2['high'] and previous['low'] > prev2['low']:
+                if latest['close'] > previous['high']:
+                    bullish_points += 40
+                    signals.append("Bullish Inside Bar Breakout (Gamma Scalp)")
+                elif latest['close'] < previous['low']:
+                    bearish_points += 40
+                    signals.append("Bearish Inside Bar Breakout (Gamma Scalp)")
+            
+            # Opening Range Breakout (ORB)
+            import datetime as dt
+            time_0915 = dt.time(9, 15)
+            time_0930 = dt.time(9, 30)
+            df_today = df_5m[df_5m.index.date == today_date]
+            orb_candles = df_today.between_time(time_0915, time_0930)
+            if not orb_candles.empty:
+                orb_high = orb_candles['high'].max()
+                orb_low = orb_candles['low'].min()
+                if previous['close'] < orb_high and latest['close'] > orb_high:
+                    bullish_points += 40
+                    signals.append("Opening Range Breakout (ORB) - HIGH")
+                elif previous['close'] > orb_low and latest['close'] < orb_low:
+                    bearish_points += 40
+                    signals.append("Opening Range Breakout (ORB) - LOW")
+
         return {
             "bullish_points": bullish_points,
             "bearish_points": bearish_points,
@@ -285,7 +365,17 @@ class LogicEngine:
                 strike_suggestion = f"SENSEX {strike} {opt_type} {expiry_str}"
             else: 
                 # For Individual Stocks (Nifty 100)
-                strike_suggestion = "BUY Equity (Investment Only - No F&O)"
+                # Professional ATR-based Position Sizing (1% Risk on 1,00,000 INR Capital)
+                base_capital = 100000.0
+                risk_percent = 0.01
+                risk_amount = base_capital * risk_percent
+                risk_per_share = abs(entry_price - stoploss)
+                
+                if risk_per_share > 0:
+                    quantity = int(risk_amount / risk_per_share)
+                else:
+                    quantity = 1
+                strike_suggestion = f"BUY {quantity} Shares (1% Risk on ₹1L)"
 
             # Calculate Hold Date (Maximum Swing limit based on 5m ATR: Next Day)
             hold_date = (datetime.now(ist) + timedelta(days=1)).strftime('%d-%b-%Y')
