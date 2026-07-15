@@ -54,25 +54,73 @@ class TelegramNotifier:
                 json.dump(subs, f)
             logger.info(f"New user subscribed! Chat ID: {chat_id}")
 
-    async def poll_new_users(self):
+    async def start_interactive_polling(self, pipeline, logic, active_trades):
         """
-        Runs in the background to register anyone who texts '/start' to the bot.
+        Runs in the background to handle interactive Telegram commands.
         """
-        logger.info("[TELEGRAM] Listening for new users...")
+        logger.info("[TELEGRAM] Listening for commands...")
         while True:
             if self.bot:
                 try:
                     updates = await self.bot.get_updates(offset=self.last_update_id, timeout=10)
                     for update in updates:
                         self.last_update_id = update.update_id + 1
-                        if update.message and update.message.text == '/start':
+                        if update.message and update.message.text:
+                            text = update.message.text.strip()
                             chat_id = update.message.chat_id
-                            self.add_subscriber(chat_id)
-                            welcome_msg = "welcome to the bot"
-                            await self.bot.send_message(chat_id=chat_id, text=welcome_msg)
+                            
+                            if text == '/start':
+                                self.add_subscriber(chat_id)
+                                welcome_msg = (
+                                    "👋 **Welcome to the Indian Trading Bot!**\n\n"
+                                    "You are now subscribed to live automated trade alerts.\n"
+                                    "Send `/help` to see what else I can do for you."
+                                )
+                                await self.bot.send_message(chat_id=chat_id, text=welcome_msg, parse_mode='Markdown')
+                                
+                            elif text == '/help':
+                                help_msg = (
+                                    "🛠️ **Available Commands:**\n\n"
+                                    "🚀 `/start` - Subscribe to automated alerts\n"
+                                    "🆘 `/help` - Show this menu\n"
+                                    "🟢 `/status` - Check if the bot is online and scanning\n"
+                                    "📂 `/trades` - View all currently open live trades\n"
+                                    "📊 `/report` - Generate an instant EOD Market Report"
+                                )
+                                await self.bot.send_message(chat_id=chat_id, text=help_msg, parse_mode='Markdown')
+                                
+                            elif text == '/status':
+                                status_msg = (
+                                    f"🟢 **Bot Status: LIVE**\n"
+                                    f"📡 Tracking {len(pipeline.symbols)} assets in real-time.\n"
+                                    f"💼 Active Open Trades: {len(active_trades)}"
+                                )
+                                await self.bot.send_message(chat_id=chat_id, text=status_msg, parse_mode='Markdown')
+                                
+                            elif text == '/trades':
+                                if not active_trades:
+                                    await self.bot.send_message(chat_id=chat_id, text="📂 **No active trades currently open.**", parse_mode='Markdown')
+                                else:
+                                    trade_msg = "📂 **CURRENTLY OPEN TRADES:**\n\n"
+                                    for sym, trade in active_trades.items():
+                                        trade_msg += (
+                                            f"📈 **{sym}** ({trade['action']})\n"
+                                            f"Entry: {trade['entry']:.2f}\n"
+                                            f"🛑 Trailing SL: {trade['stoploss']:.2f}\n"
+                                            f"🏁 Target: {trade['target']:.2f}\n"
+                                            f"➖➖➖➖➖➖➖➖➖➖➖➖➖➖\n"
+                                        )
+                                    await self.bot.send_message(chat_id=chat_id, text=trade_msg, parse_mode='Markdown')
+                                    
+                            elif text == '/report':
+                                await self.bot.send_message(chat_id=chat_id, text="⏳ *Generating Macro EOD Report... Please wait.*", parse_mode='Markdown')
+                                report_data = logic.generate_eod_report(pipeline.market_data)
+                                report_msg = self.format_eod_report(report_data)
+                                await self.bot.send_message(chat_id=chat_id, text=report_msg, parse_mode='Markdown')
+                                
                 except Exception as e:
                     logger.error(f"Polling error: {e}")
-            await asyncio.sleep(5)
+            await asyncio.sleep(2)
 
     def _can_send(self, symbol: str) -> bool:
         """
@@ -181,12 +229,8 @@ class TelegramNotifier:
         # Update cooldown
         self.cooldowns[symbol] = datetime.now() + timedelta(minutes=self.cooldown_minutes)
 
-    async def broadcast_eod_report(self, report: dict):
-        """
-        Sends the End of Day (EOD) Market Report to subscribers.
-        """
+    def format_eod_report(self, report: dict) -> str:
         msg = "📊 **END OF DAY MARKET REPORT** 📊\n\n"
-        
         if report.get("indices"):
             msg += "🏛️ **INDEX LEVELS FOR TOMORROW:**\n"
             for idx in report["indices"]:
@@ -196,14 +240,19 @@ class TelegramNotifier:
                     f"📈 Res: {idx['resistance']:.2f} | 📉 Sup: {idx['support']:.2f}\n"
                     f"➖➖➖➖➖➖➖➖➖➖➖➖➖➖\n"
                 )
-        
         if report.get("watchlist"):
             msg += "\n🔥 **TOP WATCHLIST FOR TOMORROW:**\n"
             for stock in report["watchlist"]:
                 msg += f"• **{stock['symbol']}**: {stock['setup']} (Close: {stock['close']:.2f})\n"
         else:
             msg += "\n*No major stock setups detected for tomorrow.*"
-            
+        return msg
+
+    async def broadcast_eod_report(self, report: dict):
+        """
+        Sends the End of Day (EOD) Market Report to subscribers.
+        """
+        msg = self.format_eod_report(report)
         logger.info(f"Broadcasting EOD Report:\n{msg}")
         
         if self.bot:

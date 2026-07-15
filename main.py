@@ -227,7 +227,7 @@ async def main():
     
     # Run pipeline stream, telegram listener, web server, and evaluation loop concurrently
     stream_task = asyncio.create_task(pipeline.connect_and_stream())
-    telegram_task = asyncio.create_task(notifier.poll_new_users())
+    telegram_task = asyncio.create_task(notifier.start_interactive_polling(pipeline, logic, ACTIVE_TRADES))
     server_task = asyncio.create_task(start_dummy_server())
     eval_task = asyncio.create_task(evaluate_market_loop(pipeline, sentiment, logic, notifier))
     
