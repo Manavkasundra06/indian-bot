@@ -6,6 +6,27 @@ from bs4 import BeautifulSoup
 class SentimentEngine:
     def __init__(self):
         self.analyzer = SentimentIntensityAnalyzer()
+        
+        # Inject Custom Financial Lexicon (0-RAM alternative to FinBERT)
+        financial_lexicon = {
+            'cut': 2.0,          # Interest rate cut is bullish
+            'cuts': 2.0,
+            'hike': -2.0,        # Interest rate hike is bearish
+            'hikes': -2.0,
+            'beat': 2.5,         # Beat earnings is bullish
+            'missed': -2.5,      # Missed earnings is bearish
+            'misses': -2.5,
+            'dividend': 1.5,
+            'deficit': -2.0,
+            'growth': 1.5,
+            'slumps': -2.0,
+            'plunges': -2.5,
+            'surges': 2.5,
+            'upgrades': 2.0,
+            'downgrades': -2.0
+        }
+        self.analyzer.lexicon.update(financial_lexicon)
+        
         # The Economic Times (India) - Markets RSS Feed
         self.rss_url = "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms"
 

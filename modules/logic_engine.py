@@ -5,6 +5,19 @@ class LogicEngine:
     def __init__(self):
         self.confidence_threshold = 80.0 # Lowered to 80 to allow highly-probable institutional setups to trigger natively.
 
+    def update_threshold_from_vix(self, vix_data):
+        if vix_data is None or '5m' not in vix_data or vix_data['5m'].empty:
+            self.confidence_threshold = 80.0
+            return
+            
+        latest_vix = vix_data['5m'].iloc[-1]['close']
+        if latest_vix < 12.0:
+            self.confidence_threshold = 90.0 # Low vol, fakeouts common
+        elif latest_vix > 18.0:
+            self.confidence_threshold = 75.0 # High vol, trends run deep
+        else:
+            self.confidence_threshold = 80.0
+
     def evaluate_technicals(self, symbol: str, mtfa_data: dict) -> dict:
         """
         Calculates MTFA Strategies: EMA Trend, Fibonacci Bounces, RSI, VWAP, MACD, Volume Spikes, and ATR.
@@ -46,13 +59,23 @@ class LogicEngine:
         if mtfa_bearish:
             bearish_points += 30
             signals.append("MTFA Trend Alignment (Bearish 1H & 15M EMAs)")
+            
+        # MACRO REGIME FILTER (200 EMA on 5m)
+        df_5m.ta.ema(length=200, append=True)
+        ema200_5m = df_5m.iloc[-1].get('EMA_200', 0)
+        
+        if ema200_5m > 0:
+            if df_5m.iloc[-1]['close'] < ema200_5m:
+                bullish_points = -1000 # Block longs in Bearish regime
+            else:
+                bearish_points = -1000 # Block shorts in Bullish regime
 
         # -------------------------------------------------------------
-        # 2. Fibonacci Retracements on 15m
+        # 2. Dynamic Session Fibonacci Retracements
         # -------------------------------------------------------------
-        recent_15m = df_15m.tail(15) # Look back last 15 periods
-        swing_high = recent_15m['high'].max()
-        swing_low = recent_15m['low'].min()
+        # Draw Fibs based on the High/Low of the entire available data instead of just 15 periods
+        swing_high = df_15m['high'].max()
+        swing_low = df_15m['low'].min()
         diff = swing_high - swing_low
         
         fib_0382 = swing_high - (diff * 0.382)
@@ -82,19 +105,26 @@ class LogicEngine:
                 signals.append(f"Golden Pocket Fibonacci Rejection (0.382 - 0.5)")
 
         # -------------------------------------------------------------
-        # 4. MACD Momentum (5m)
+        # 4. Volume Profile (Point of Control - POC)
         # -------------------------------------------------------------
-        macd_line = latest.get('MACD_12_26_9', 0)
-        macd_signal = latest.get('MACDs_12_26_9', 0)
-        prev_macd = previous.get('MACD_12_26_9', 0)
-        prev_signal = previous.get('MACDs_12_26_9', 0)
-        
-        if prev_macd < prev_signal and macd_line > macd_signal: 
-            bullish_points += 40 if is_index else 25 
-            signals.append("MACD Bullish Crossover (5m)")
-        elif prev_macd > prev_signal and macd_line < macd_signal: 
-            bearish_points += 40 if is_index else 25
-            signals.append("MACD Bearish Crossover (5m)")
+        try:
+            today_date = latest.name.date()
+            df_today = df_5m[df_5m.index.date == today_date].copy()
+            if not df_today.empty:
+                df_today['price_level'] = df_today['close'].round(0)
+                volume_profile = df_today.groupby('price_level')['volume'].sum()
+                if not volume_profile.empty:
+                    poc = volume_profile.idxmax()
+                    # If price is bouncing off POC (within 0.2%)
+                    if abs(current_price - poc) / poc < 0.002:
+                        if latest['close'] > latest['open']:
+                            bullish_points += 40 if is_index else 25
+                            signals.append("Bullish POC Bounce")
+                        else:
+                            bearish_points += 40 if is_index else 25
+                            signals.append("Bearish POC Bounce")
+        except Exception:
+            pass
 
         # -------------------------------------------------------------
         # 5. VWAP & Volume (5m Stocks)
@@ -136,11 +166,13 @@ class LogicEngine:
         c_open, c_high, c_low, c_close = latest['open'], latest['high'], latest['low'], latest['close']
         p_open, p_high, p_low, p_close = previous['open'], previous['high'], previous['low'], previous['close']
 
-        # Engulfing Analysis
-        if p_close < p_open and c_close > c_open and c_close >= p_open and c_open <= p_close:
-            bullish_patterns.append("Engulfing")
-        elif p_close > p_open and c_close < c_open and c_close <= p_open and c_open >= p_close:
-            bearish_patterns.append("Engulfing")
+        # Engulfing Analysis (Filtered by ATR Volatility)
+        atr_val = latest.get('ATRr_14', c_close * 0.005)
+        if body > (0.75 * atr_val):
+            if p_close < p_open and c_close > c_open and c_close >= p_open and c_open <= p_close:
+                bullish_patterns.append("Engulfing")
+            elif p_close > p_open and c_close < c_open and c_close <= p_open and c_open >= p_close:
+                bearish_patterns.append("Engulfing")
             
         # Hammer / Shooting Star Analysis
         body = abs(c_close - c_open)
@@ -196,10 +228,16 @@ class LogicEngine:
         if composite_confidence > self.confidence_threshold:
             latest = mtfa_data['5m'].iloc[-1]
             action = "BUY / LONG" if total_bullish > total_bearish else "SELL / SHORT"
+            is_index = symbol.startswith('^')
+            
+            # Suppress SELL / SHORT signals for individual stocks (Investment Only)
+            if not is_index and "SELL" in action:
+                return None
+                
             basis = tech_eval['signals'] + [f"Latest News: {sentiment['classification']} ({sentiment['headline']})"]
             
             entry_price = latest['close']
-            atr = latest.get('ATRr_14', 50.0) # Used for TSL math
+            atr = latest.get('ATRr_14', entry_price * 0.005) # Dynamic Fallback: 0.5% of price if ATR missing
 
             # Professional 1:2 Risk-Reward Setup based on current Market Volatility (ATR)
             if "BUY" in action:
@@ -215,18 +253,21 @@ class LogicEngine:
             from datetime import datetime, timedelta
             import pytz
             ist = pytz.timezone('Asia/Kolkata')
-            day_of_week = datetime.now(ist).weekday()
+            now_ist = datetime.now(ist)
+            day_of_week = now_ist.weekday()
+            hour = now_ist.hour
             
+            # T-1 Rollover logic: Roll over to next week if it's expiry day, or if it's after 14:00 on the day before expiry.
             expiry_str = "[Nearest Expiry]"
-            if "^NSEBANK" in symbol and day_of_week == 2:
+            if "^NSEBANK" in symbol and (day_of_week == 2 or (day_of_week == 1 and hour >= 14)):
                 expiry_str = "[NEXT WEEK Expiry] (Avoid Theta Decay!)"
-            elif "^NSEI" in symbol and day_of_week == 3:
+            elif "^NSEI" in symbol and (day_of_week == 3 or (day_of_week == 2 and hour >= 14)):
                 expiry_str = "[NEXT WEEK Expiry] (Avoid Theta Decay!)"
-            elif "^BSESN" in symbol and day_of_week == 4:
+            elif "^BSESN" in symbol and (day_of_week == 4 or (day_of_week == 3 and hour >= 14)):
                 expiry_str = "[NEXT WEEK Expiry] (Avoid Theta Decay!)"
 
-            # F&O Options ITM (In-The-Money) Strike Selection for High Delta
-            strike_suggestion = equity_suggestion
+            # F&O Options ITM (In-The-Money) Strike Selection for Indices
+            # Stocks are strictly for Equity Investment.
             if "^NSEI" in symbol:
                 offset = 100 if "BUY" in action else -100
                 strike = round((entry_price - offset) / 50) * 50
@@ -243,9 +284,8 @@ class LogicEngine:
                 opt_type = "CE (Call)" if "BUY" in action else "PE (Put)"
                 strike_suggestion = f"SENSEX {strike} {opt_type} {expiry_str}"
             else: 
-                # For Individual Stocks (Nifty 100) that have F&O
-                opt_type = "CE (Call)" if "BUY" in action else "PE (Put)"
-                strike_suggestion = f"{stock_name} ITM {opt_type} [Nearest Expiry] OR {equity_suggestion}"
+                # For Individual Stocks (Nifty 100)
+                strike_suggestion = "BUY Equity (Investment Only - No F&O)"
 
             # Calculate Hold Date (Maximum Swing limit based on 5m ATR: Next Day)
             hold_date = (datetime.now(ist) + timedelta(days=1)).strftime('%d-%b-%Y')

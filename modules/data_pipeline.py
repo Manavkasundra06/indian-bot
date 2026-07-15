@@ -14,50 +14,54 @@ class DataPipeline:
 
     async def _fetch_yahoo_data(self):
         """
-        Polls Yahoo Finance efficiently using pandas resampling to avoid rate limits.
+        Polls Yahoo Finance efficiently using chunked requests and pandas resampling to prevent OOM.
         """
         try:
-            # We ONLY pull 5m data for exactly 7 days to guarantee enough macro bars for EMA21 (4.9 trading days).
-            # This fundamentally halves the RAM payload compared to old versions while preserving math.
-            data = yf.download(self.symbols, period="7d", interval="5m", group_by="ticker", progress=False)
+            # Chunk symbols to avoid massive JSON parsing memory spikes
+            chunk_size = 20
+            chunks = [self.symbols[i:i + chunk_size] for i in range(0, len(self.symbols), chunk_size)]
             
-            for symbol in self.symbols:
-                if len(self.symbols) == 1:
-                    df = data.copy()
-                else:
-                    df = data[symbol].copy()
+            for chunk in chunks:
+                # 5 days is enough for 1h EMA21 (requires ~3.5 trading days)
+                data = yf.download(chunk, period="5d", interval="5m", group_by="ticker", progress=False)
                 
-                df = df.dropna()
-                df.columns = [col.lower() for col in df.columns]
-                
-                if not df.empty:
-                    # 1. Store base 5m data
-                    self.market_data[symbol]['5m'] = df
+                for symbol in chunk:
+                    if len(chunk) == 1:
+                        df = data.copy()
+                    else:
+                        df = data[symbol].copy()
                     
-                    # 2. Mathematically resample to 15m (Limits API requests natively)
-                    df_15m = df.resample('15min').agg({
-                        'open': 'first',
-                        'high': 'max',
-                        'low': 'min',
-                        'close': 'last',
-                        'volume': 'sum'
-                    }).dropna()
-                    self.market_data[symbol]['15m'] = df_15m
+                    df = df.dropna()
+                    df.columns = [col.lower() for col in df.columns]
                     
-                    # 3. Mathematically resample to 1h
-                    df_1h = df.resample('1h').agg({
-                        'open': 'first',
-                        'high': 'max',
-                        'low': 'min',
-                        'close': 'last',
-                        'volume': 'sum'
-                    }).dropna()
-                    self.market_data[symbol]['1h'] = df_1h
-                    
-            # Memory Cleanup Command for 512MB Cloud Tiers
-            del data
-            import gc
-            gc.collect()
+                    if not df.empty:
+                        # 1. Store base 5m data and prune to 200 rows max to save memory
+                        self.market_data[symbol]['5m'] = df.tail(200)
+                        
+                        # 2. Mathematically resample to 15m (Limits API requests natively)
+                        df_15m = df.resample('15min').agg({
+                            'open': 'first',
+                            'high': 'max',
+                            'low': 'min',
+                            'close': 'last',
+                            'volume': 'sum'
+                        }).dropna()
+                        self.market_data[symbol]['15m'] = df_15m.tail(100)
+                        
+                        # 3. Mathematically resample to 1h
+                        df_1h = df.resample('1h').agg({
+                            'open': 'first',
+                            'high': 'max',
+                            'low': 'min',
+                            'close': 'last',
+                            'volume': 'sum'
+                        }).dropna()
+                        self.market_data[symbol]['1h'] = df_1h.tail(50)
+                        
+                # Memory Cleanup Command for 512MB Cloud Tiers
+                del data
+                import gc
+                gc.collect()
                         
         except Exception as e:
             logging.error(f"[DATA] Failed to fetch data from Yahoo Finance: {e}")

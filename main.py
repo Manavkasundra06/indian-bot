@@ -32,7 +32,7 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(me
 # Tracking the Major Indices (F&O) and the Entire NIFTY 100 Basket
 SYMBOLS_TO_TRACK = [
     # Top Indices
-    '^NSEI', '^NSEBANK', '^BSESN',
+    '^NSEI', '^NSEBANK', '^BSESN', '^INDIAVIX',
     # NIFTY 50
     'ADANIENT.NS', 'ADANIPORTS.NS', 'APOLLOHOSP.NS', 'ASIANPAINT.NS', 'AXISBANK.NS',
     'BAJAJ-AUTO.NS', 'BAJFINANCE.NS', 'BAJAJFINSV.NS', 'BPCL.NS', 'BHARTIARTL.NS',
@@ -57,8 +57,26 @@ SYMBOLS_TO_TRACK = [
     'TVSMOTOR.NS', 'UNITEDSPR.NS', 'VBL.NS', 'VEDL.NS', 'ZOMATO.NS'
 ]
 
-# Active Trades Tracker
-ACTIVE_TRADES = {} # Tracks {symbol: signal_dict}
+import json
+import os
+
+ACTIVE_TRADES_FILE = "active_trades.json"
+
+def load_active_trades():
+    if os.path.exists(ACTIVE_TRADES_FILE):
+        try:
+            with open(ACTIVE_TRADES_FILE, 'r') as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {}
+
+def save_active_trades(trades):
+    with open(ACTIVE_TRADES_FILE, 'w') as f:
+        json.dump(trades, f)
+
+# Active Trades Tracker (Loaded from persistent storage)
+ACTIVE_TRADES = load_active_trades() # Tracks {symbol: signal_dict}
 
 async def evaluate_market_loop(pipeline, sentiment, logic, notifier):
     """
@@ -75,6 +93,11 @@ async def evaluate_market_loop(pipeline, sentiment, logic, notifier):
             current_time = now_ist.time()
             market_open = datetime.strptime("09:15", "%H:%M").time()
             market_close = datetime.strptime("15:30", "%H:%M").time()
+            
+            # No-Trade Zones for Options Theta/Volatility Crush
+            no_trade_start = datetime.strptime("09:30", "%H:%M").time()
+            no_trade_end = datetime.strptime("14:30", "%H:%M").time()
+            in_no_trade_zone = current_time < no_trade_start or current_time > no_trade_end
             
             # Skip evaluations on Weekends and outside of NSE Market Hours!
             if day >= 5 or current_time < market_open or current_time > market_close:
@@ -98,10 +121,12 @@ async def evaluate_market_loop(pipeline, sentiment, logic, notifier):
                     atr = trade.get('atr', 10.0)
                     
                     if "BUY" in trade['action']:
-                        # TSL Logic: IF 1R in profit, trail Stoploss perfectly to Break-Even Entry
-                        if latest_price >= trade['entry'] + atr and trade['stoploss'] < trade['entry']:
-                            trade['stoploss'] = trade['entry']
-                            await notifier.broadcast_tsl_update(symbol, trade['entry'])
+                        # Step-TSL Logic: Trail stoploss by 1x ATR as price moves up
+                        potential_tsl = latest_price - atr
+                        if latest_price >= trade['entry'] + atr and potential_tsl > trade['stoploss']:
+                            trade['stoploss'] = potential_tsl
+                            save_active_trades(ACTIVE_TRADES)
+                            await notifier.broadcast_tsl_update(symbol, trade['stoploss'])
                             
                         # Standard Exits
                         if latest_price >= trade['target']:
@@ -109,10 +134,12 @@ async def evaluate_market_loop(pipeline, sentiment, logic, notifier):
                         elif latest_price <= trade['stoploss']:
                             completed, pnl_msg = True, f"❌ STOPLOSS HIT at {latest_price:.2f}"
                     else: # SELL
-                        # TSL Logic for Shorts
-                        if latest_price <= trade['entry'] - atr and trade['stoploss'] > trade['entry']:
-                            trade['stoploss'] = trade['entry']
-                            await notifier.broadcast_tsl_update(symbol, trade['entry'])
+                        # Step-TSL Logic for Shorts
+                        potential_tsl = latest_price + atr
+                        if latest_price <= trade['entry'] - atr and potential_tsl < trade['stoploss']:
+                            trade['stoploss'] = potential_tsl
+                            save_active_trades(ACTIVE_TRADES)
+                            await notifier.broadcast_tsl_update(symbol, trade['stoploss'])
                             
                         # Standard Exits
                         if latest_price <= trade['target']:
@@ -123,6 +150,7 @@ async def evaluate_market_loop(pipeline, sentiment, logic, notifier):
                     if completed:
                         await notifier.broadcast_trade_update(symbol, pnl_msg)
                         del ACTIVE_TRADES[symbol]
+                        save_active_trades(ACTIVE_TRADES)
                         # Don't look for new signal for this symbol until next loop
                     
                     continue # Skip signal generation since it's actively tracked
@@ -132,12 +160,28 @@ async def evaluate_market_loop(pipeline, sentiment, logic, notifier):
                     continue
 
                 # 4. Look for New Setup
-                sent = await sentiment.analyze_symbol(symbol)
-                signal = logic.generate_signal(symbol, mtfa_data, sent)
+                # Skip new trades in No-Trade zones or if the symbol is just for macro tracking (VIX)
+                if in_no_trade_zone or symbol == '^INDIAVIX':
+                    continue
+                    
+                # Preliminary check to save Sentiment API memory overhead
+                vix_data = pipeline.get_latest_data('^INDIAVIX')
+                tech_eval = logic.evaluate_technicals(symbol, mtfa_data)
                 
-                if signal:
-                    ACTIVE_TRADES[symbol] = signal
-                    await notifier.broadcast_signal(signal)
+                # Update confidence threshold dynamically based on India VIX
+                logic.update_threshold_from_vix(vix_data)
+                
+                max_tech = max(tech_eval['bullish_points'], tech_eval['bearish_points'])
+                
+                # Only query sentiment (which maxes at 30 pts) if it's mathematically possible to trigger
+                if max_tech + 30 > logic.confidence_threshold:
+                    sent = await sentiment.analyze_symbol(symbol)
+                    signal = logic.generate_signal(symbol, mtfa_data, sent)
+                    
+                    if signal:
+                        ACTIVE_TRADES[symbol] = signal
+                        save_active_trades(ACTIVE_TRADES)
+                        await notifier.broadcast_signal(signal)
             
         except Exception as e:
             logging.error(f"Error in evaluation loop: {e}")
